@@ -1,4 +1,4 @@
-# Live captions
+# Splatter
 
 Large live captions in the browser, in English and Dutch.
 
@@ -27,7 +27,7 @@ You need Docker with Compose, and a `cloudflared` container on a Docker network 
 an Intel Haswell (2013), an AMD Zen, or newer, or a 64-bit ARM one.
 
 1. Run `./deploy.sh`. It builds the image, starts the container and waits until it is healthy.
-2. In Cloudflare Zero Trust, add a public hostname to your tunnel with type `HTTP` and URL `captions:8080`.
+2. In Cloudflare Zero Trust, add a public hostname to your tunnel with type `HTTP` and URL `splatter:8080`.
 
 To update, run `./deploy.sh` again. If your network has another name, use `CLOUDFLARE_NETWORK=name ./deploy.sh`.
 

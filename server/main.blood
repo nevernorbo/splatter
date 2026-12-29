@@ -76,7 +76,7 @@ fn serve(dir: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock,
     defer { std.sys.Signals.close(move signals) ?? {} }
     let listener = http.listen_on(http.ANY_ADDR, PORT)?
     defer std.sys.Net.close_quiet(move listener)
-    std.sys.Stdio.eprintln("Live captions: http://localhost:$PORT")
+    std.sys.Stdio.eprintln("Splatter: http://localhost:$PORT")
     provide { Site(files) } {
         http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
     }

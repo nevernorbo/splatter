@@ -321,7 +321,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
     v.main_el { v =>
         v.class("page")
         v.attr("lang", say(s, "en", "nl"))
-        v.h1 { v => v.class("unseen"); v.text(say(s, "Live captions", "Live ondertiteling")) }
+        v.h1 { v => v.class("unseen"); v.text(say(s, "Splatter: live captions", "Splatter: live ondertiteling")) }
         v.div { v =>
             v.class("stage")
             v.role("region")

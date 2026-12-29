@@ -1,7 +1,7 @@
 services:
-  captions:
-    container_name: captions
-    image: captions:latest
+  splatter:
+    container_name: splatter
+    image: splatter:latest
     pull_policy: build
     build:
       context: .

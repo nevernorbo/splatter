@@ -11,7 +11,7 @@ struct Assets {
 }
 
 fn page(a: Assets) -> web.Document {
-    let head = web.Head.new("Live captions")
+    let head = web.Head.new("Splatter: live captions")
     head.description = "Large live captions in English and Dutch, right in your browser."
     head.color_scheme = "dark light"
     head.theme_color = "#4a0618"

@@ -23,7 +23,7 @@ COPY . .
 RUN ./build.sh
 
 FROM debian:trixie-slim
-LABEL app=captions
+LABEL app=splatter
 
 COPY --from=build /src/.blood-web/serve /app/serve
 COPY --from=build /src/dist /app/dist

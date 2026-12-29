@@ -1,64 +1,77 @@
 # Live captions
 
-Large live captions in the browser, in English and Dutch. Speech is recognised on the device by
-[tinyasr](https://github.com/dkaraush/tinyasr); sound never leaves it. After the first use of a language, that language also works without internet.
-The page, its behaviour, its animation, the site builder and the web server are written in
-[Blood](https://github.com/anomalyco/blood), with [blood-web](https://github.com/anomalyco/blood-web) as the framework.
+Large live captions in the browser, in English and Dutch.
+
+- **Private:** speech is recognised on your own device by [tinyasr](https://github.com/dkaraush/tinyasr). Sound never leaves it.
+- **Works offline:** once a language has been downloaded, it no longer needs internet.
+- **Written in [Blood](https://github.com/anomalyco/blood):** the interface runs as WebAssembly, using
+  [blood-web](https://github.com/anomalyco/blood-web). The site builder and the web server are in Blood too.
 
 ## Run it
 
-Needs Blood 0.0.26, Clang 16+ and `wasm-ld`, and an internet connection for the first build.
+You need Linux, Blood 0.0.26, Clang 16 or newer, `wasm-ld`, `git` and `curl`. The first build also needs internet.
 
 ```sh
 ./build.sh
 .blood-web/serve
 ```
 
-Open http://localhost:8080. Run the tests with `blood test app server`.
+Then open http://localhost:8080. To run the tests, use `blood test app server`.
 
-## Put it online with the Cloudflare tunnel
+## Deploy it
 
-It works like meekuu: its own container on the `cloudflare-network` Docker network, without published ports. On the server:
+The app runs as a Docker container behind a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/).
+It publishes no ports: `cloudflared` reaches it over a shared Docker network.
 
-1. Run `./deploy.sh`, now and after every update. It builds the image, starts the container and waits until it is healthy.
-2. The first time, open Cloudflare Zero Trust, go to your tunnel and add a public hostname with service type `HTTP` and URL
-   `captions:8080`.
+You need Docker with Compose, and a `cloudflared` container on a Docker network called `cloudflare-network`. The processor must be
+an Intel Haswell (2013), an AMD Zen, or newer, or a 64-bit ARM one.
 
-The tunnel gives the page https, which browsers need for the microphone, offline use and the use of several processor cores.
-Blood needs an Intel Haswell (2013) or AMD Zen processor or newer, or a 64-bit ARM one. If your network has another name, start with
-`CLOUDFLARE_NETWORK=name ./deploy.sh`.
+1. Run `./deploy.sh`. It builds the image, starts the container and waits until it is healthy.
+2. In Cloudflare Zero Trust, add a public hostname to your tunnel with type `HTTP` and URL `captions:8080`.
+
+To update, run `./deploy.sh` again. If your network has another name, use `CLOUDFLARE_NETWORK=name ./deploy.sh`.
+
+You can use another reverse proxy, as long as it serves the page over https. Browsers only allow the microphone and offline use on
+https or localhost.
 
 ## Where things are
 
 | File | What it does |
 |---|---|
-| `app/captions.blood` | Final and open words, and the `Heard` events that change them |
-| `app/ear.blood` | Which models to use, and what tinyasr's answers mean |
-| `app/demo.blood` | The scripted conversation behind "Play a demo", sent as `Heard` events |
-| `app/ribbon.blood` | The moving line next to the play button |
 | `app/view.blood` | The screen and what its controls do |
+| `app/captions.blood` | Final and open words, and the events that change them |
+| `app/ear.blood` | Which speech models to use, and what tinyasr's answers mean |
+| `app/demo.blood` | The scripted conversation behind "Play a demo" |
+| `app/ribbon.blood` | The moving line next to the start button |
 | `app/exports.blood` | The functions the browser calls |
 | `site/main.blood` | Writes the finished site to `dist/` |
-| `site/ear.js` | Moves sound from the microphone to tinyasr in background threads |
-| `site/sw.js` | Keeps a copy of the site in the browser for use without internet |
-| `server/main.blood` | Serves `dist/` on port 8080 |
-| `Dockerfile`, `docker-compose.yml`, `deploy.sh` | Run it on the server |
 | `site/styles.css` | Colours, type and layout |
+| `site/ear.js` | Moves sound from the microphone to tinyasr in background threads |
+| `site/sw.js` | Keeps a copy of the site in the browser for offline use |
+| `server/main.blood` | Serves `dist/` on port 8080 |
 
 ## Good to know
 
-- `site/ear.js` and `site/sw.js` are the only JavaScript of our own: blood-web has no microphone, background threads or offline use. blood-web brings two small scripts of its own, which every WebAssembly page needs
-  to reach the browser. `build.sh` downloads them and checks their hashes.
-- blood-web is young, so it is pinned to one commit. To move to another, change `rev` in the `package.blood` files of `app` and `site`, run
-  `blood pkg lock`, and update the two hashes in `build.sh`.
-- The browser downloads a language model the first time it is used (33 MB for English, 38 MB for Dutch) from a fixed
-  version on Hugging Face, checks it and saves it.
-- tinyasr uses up to four processor cores. Browsers only allow that when the server sends the two `Cross-Origin` headers in
-  `server/main.blood`; elsewhere it uses one core. If a device falls more than 2.5 seconds behind, tinyasr gets less work. If that
-  isn't enough either, the captions skip ahead and the page says so.
-- A new version shows up at the next visit with internet. With a slow or broken connection, the saved copy opens after 3 seconds at most.
-- Browsers only allow the microphone on https and on localhost, so a phone on your network needs https.
-- The Dutch model can't tell when a sentence ends, so Dutch words turn bold after 1.6 seconds of silence.
-- Words turn bold through the font's grade axis, which changes weight but not width. That is why final words never move.
-  A replacement font needs a `GRAD` axis too.
-- The fonts are Roboto Flex, cut down to English and Dutch letters and the axis we use (SIL Open Font License).
+### Speech recognition
+
+- The first use of a language downloads its model from Hugging Face: 33 MB for English, 38 MB for Dutch. The browser checks and
+  saves it.
+- tinyasr uses up to four processor cores. Browsers only allow that with the two `Cross-Origin` headers that `server/main.blood`
+  sends. Without them it uses one core.
+- On a device that falls more than 2.5 seconds behind, tinyasr switches to lighter work. If that isn't enough, the captions skip
+  ahead and the page says so.
+- The Dutch model can't tell when a sentence ends, so Dutch words become final after 1.6 seconds of silence.
+
+### Code
+
+- `site/ear.js` and `site/sw.js` are the only JavaScript in this repository. They cover what blood-web doesn't offer: the
+  microphone, background threads and offline use. `build.sh` also downloads two small scripts from blood-web and checks their hashes.
+- blood-web is young, so it is pinned to one commit. To move to another, change `rev` in `app/package.blood` and
+  `site/package.blood`, run `blood pkg lock`, and update the two blood-web hashes in `build.sh`.
+- Final words turn bold through the font's grade axis, which changes weight but not width, so the text never shifts. A
+  replacement font needs a `GRAD` axis too.
+
+## Fonts
+
+The fonts are Roboto Flex, cut down to the letters and axes used here, under the
+[SIL Open Font License](site/public/fonts/LICENSE.txt).

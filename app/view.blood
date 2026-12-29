@@ -1,0 +1,547 @@
+/// The screen and what its controls do.
+namespace captions
+
+const FRAME: u32 = 1
+const RIBBON_SIZE: u32 = 2
+const FLOW_SIZE: u32 = 3
+const LESS_MOTION: u32 = 4
+const SAVED_THEME: u32 = 5
+const SAVED_LANGUAGE: u32 = 6
+const SAVED_NAMES: u32 = 7
+/// Timeouts above this belong to one run, so a stopped demo can't continue.
+const RUNS: u32 = 100
+
+const SIZES: i64 = 8
+
+@derive(Copy)
+pub enum Msg { Main, Demo, Clear, Live, Theme, Size, Scroll, Names, Speak(bool) }
+
+@derive(Copy, Eq)
+pub enum Mode {
+    Idle
+    Demo
+    /// Waiting for the microphone, or loading a saved model.
+    Opening
+    /// Downloading a model: bytes so far.
+    Fetching(i64)
+    Listening
+}
+
+@derive(Copy, Eq)
+pub enum Trouble { Denied, Microphone, Lost, Browser, Download, Engine }
+
+pub struct State {
+    heard: Captions = Captions {}
+    demo: Demo = Demo {}
+    ribbon: Ribbon = Ribbon {}
+    files: Files = Files {}
+    mode: Mode = .Idle
+    trouble: Option<Trouble> = .None
+    dutch: bool = false
+    saved_english: bool = false
+    saved_dutch: bool = false
+    /// The browser keeps a copy of the page itself, so it opens without internet.
+    offline: bool = false
+    /// This recording lost words because the device is too slow.
+    behind: bool = false
+    names: str = ""
+    day: bool = false
+    size: i64 = 3
+    /// The newest words are in view.
+    live: bool = true
+    still: bool = false
+    /// Counts demos and recordings. Answers to an earlier one are ignored.
+    run: u32 = 0
+    framing: bool = false
+    /// How far the captions still have to rise after a new line, in pixels.
+    lift: f32 = 0.0
+    flow_w: f32 = 0.0
+    flow_h: f32 = 0.0
+}
+
+fn say(s: State, en: str, nl: str) -> str { if s.dutch { nl.clone() } else { en.clone() } }
+
+pub fn start(mut _s: State, mut cmds: web.Cmds<Msg>) {
+    cmds.match_media(LESS_MOTION, "(prefers-reduced-motion: reduce)")
+    cmds.storage_get(SAVED_THEME, "bw-theme")
+    cmds.storage_get(SAVED_LANGUAGE, "language")
+    cmds.storage_get(SAVED_NAMES, "names")
+    cmds.observe_resize(RIBBON_SIZE, "#ribbon")
+    cmds.observe_resize(FLOW_SIZE, "#flow")
+}
+
+pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) -> bool {
+    match msg {
+        .Main => if s.mode == Mode.Idle {
+            // The demo isn't part of what people said.
+            if s.demo.turn > 0 || !s.demo.beats.is_empty() { s.clear() }
+            s.listen(mut cmds)
+        } else {
+            s.stop(mut cmds)
+        }
+        .Demo => s.play_demo(mut cmds)
+        .Clear => s.clear()
+        .Speak(dutch) => {
+            if dutch == s.dutch { return false }
+            s.dutch = dutch
+            s.trouble = .None
+            cmds.storage_set("language", if dutch { "nl" } else { "en" })
+            match s.mode {
+                .Idle => {}
+                .Demo => s.play_demo(mut cmds)
+                _ => {
+                    s.finish_turn()
+                    s.listen(mut cmds)
+                }
+            }
+        }
+        .Names => {
+            s.names = ev.value.clone()
+            cmds.storage_set("names", s.names)
+            if s.mode == Mode.Listening { cmds.port("ear", "names\n${one_line(s.names)}") }
+        }
+        .Live => cmds.scroll_to_sel("#now", !s.still)
+        .Theme => {
+            s.day = !s.day
+            let name = if s.day { "light" } else { "dark" }
+            cmds.set_doc_attr("data-theme", name)
+            cmds.storage_set("bw-theme", name)
+            s.paint(mut cmds)
+        }
+        .Size => s.size = std.num.clamp(std.num.parse_i64(ev.value) ?? s.size, 0, SIZES)
+        .Scroll => {
+            // The newest line is at 0, older ones are below zero.
+            let live = web.ScrollEvent.parse(ev.value).top > -60.0
+            if live == s.live { return false }
+            s.live = live
+        }
+    }
+    true
+}
+
+fn State.clear(mut s: State) {
+    s.heard = Captions {}
+    s.demo = Demo {}
+    s.live = true
+    s.lift = 0.0
+    s.run += 1
+}
+
+/// Whatever is still open won't be corrected any more.
+fn State.finish_turn(mut s: State) {
+    let words: Vec<str> = []
+    for w in s.heard.open { words.push(w.text.clone()) }
+    s.heard.hear(Heard.Commit(move words))
+    s.heard.hear(Heard.Turn)
+}
+
+fn State.listen(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.run += 1
+    s.trouble = .None
+    s.behind = false
+    s.mode = .Opening
+    s.ribbon.progress = .None
+    cmds.port("ear", start_order(s.run, s.dutch, s.files, s.names))
+    s.animate(mut cmds)
+}
+
+fn State.stop(mut s: State, mut cmds: web.Cmds<Msg>) {
+    if s.mode == Mode.Demo {
+        s.run += 1
+        s.finish_turn()
+    } else {
+        // The run stays the same: the last words are still on their way.
+        cmds.port("ear", "stop")
+    }
+    s.rest(mut cmds)
+}
+
+fn State.rest(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.mode = .Idle
+    s.ribbon.progress = .None
+    s.paint(mut cmds)
+}
+
+fn State.play_demo(mut s: State, mut cmds: web.Cmds<Msg>) {
+    s.clear()
+    s.trouble = .None
+    s.demo.dutch = s.dutch
+    s.mode = .Demo
+    s.next(mut cmds)
+}
+
+/// Plays one beat of the demo and plans the one after.
+fn State.next(mut s: State, mut cmds: web.Cmds<Msg>) {
+    let wait = s.demo.step(mut s.heard)
+    if wait is .Some(ms) {
+        cmds.timeout(RUNS + s.run, ms.to_u32())
+        if !s.heard.open.is_empty() { s.ribbon.hear(std.f32.min(1.0, 0.45 + ms.to_f32() / 700.0)) }
+    } else {
+        s.mode = .Idle
+    }
+    s.animate(mut cmds)
+}
+
+fn State.animate(mut s: State, mut cmds: web.Cmds<Msg>) {
+    if s.framing || s.still { return }
+    s.framing = true
+    cmds.raf(FRAME)
+}
+
+fn State.paint(s: State, mut cmds: web.Cmds<Msg>) {
+    if s.ribbon.w < 1.0 { return }
+    let bytes = s.ribbon.paint(s.day)
+    cmds.canvas2d_bytes("#ribbon", bytes)
+}
+
+fn State.place(s: State, mut cmds: web.Cmds<Msg>) {
+    cmds.set_style_sel("#flow", "transform", if s.lift == 0.0 { "" } else { "translateY(${s.lift}px)" })
+}
+
+/// An answer from site/ear.js. Returns whether the page has to be redrawn.
+fn State.ear_says(mut s: State, event: str, message: str, mut cmds: web.Cmds<Msg>) -> bool {
+    let parts = message.split("\n")
+    let run = parts[0].clone()
+    let data = if parts.len() > 1 { parts[1].clone() } else { "" }
+    if event == "saved" {
+        if data == model_for(true).url { s.saved_dutch = true }
+        if data == model_for(false).url { s.saved_english = true }
+        return true
+    }
+    if event == "offline" {
+        s.offline = true
+        return true
+    }
+    if run != "${s.run}" { return false }
+    if event == "words" {
+        // An answer that can't be read is skipped: the next one brings the open words again.
+        return try { s.heard.hear_engine(data)?; true } catch { std.json.Bad { .. } => false }
+    }
+    if event == "stopped" {
+        s.finish_turn()
+        return true
+    }
+    if s.mode == Mode.Idle { return false }
+    if event == "level" {
+        if s.mode == Mode.Listening && !s.still {
+            s.ribbon.hear(loudness(std.num.parse_f32(data) ?? 0.0))
+            s.animate(mut cmds)
+        }
+        return false
+    }
+    if event == "progress" {
+        let got = std.num.parse_i64(data) ?? 0
+        s.mode = .Fetching(got)
+        s.ribbon.progress = .Some(got.to_f32() / model_for(s.dutch).bytes.to_f32())
+        s.paint(mut cmds)
+    } else if event == "ready" {
+        s.mode = .Listening
+        s.ribbon.progress = .None
+        s.paint(mut cmds)
+    } else if event == "behind" {
+        s.behind = true
+    } else if event == "failed" {
+        s.trouble = .Some(match data {
+            "denied" => Trouble.Denied
+            "microphone" => Trouble.Microphone
+            "lost" => Trouble.Lost
+            "browser" => Trouble.Browser
+            "download" => Trouble.Download
+            _ => Trouble.Engine
+        })
+        s.rest(mut cmds)
+    }
+    true
+}
+
+/// Handles what the browser reports. Returns whether the page has to be redrawn.
+pub fn notice(mut s: State, event: web.HostEvent, mut cmds: web.Cmds<Msg>) -> bool {
+    match event {
+        .Port(p) => return s.ear_says(p.event, p.data, mut cmds)
+        .Timeout(id) => {
+            if s.mode != Mode.Demo || id != RUNS + s.run { return false }
+            s.next(mut cmds)
+            return true
+        }
+        .Frame(_, frame) => {
+            s.framing = false
+            let secs: f32 = std.f32.clamp(frame.dt_ms.to_f32() / 1000.0, 0.0, 0.05)
+            s.ribbon.advance(secs)
+            s.paint(mut cmds)
+            if s.lift > 0.0 {
+                s.lift *= std.f32.exp(-secs * 10.0)
+                if s.lift < 0.4 { s.lift = 0.0 }
+                s.place(mut cmds)
+            }
+            if s.mode == Mode.Demo || s.lift > 0.0 || !s.ribbon.is_flat() { s.animate(mut cmds) }
+        }
+        .Resize(RIBBON_SIZE, box) => {
+            s.ribbon.w = box.width.to_f32()
+            s.ribbon.h = box.height.to_f32()
+            s.ribbon.dpr = box.dpr.to_f32()
+            s.paint(mut cmds)
+        }
+        .Resize(FLOW_SIZE, box) => {
+            let (w, h): (f32, f32) = (box.width.to_f32(), box.height.to_f32())
+            let grown: f32 = h - s.flow_h
+            if s.mode != Mode.Idle && s.live && !s.still && w == s.flow_w && grown > 0.0 && s.flow_h > 0.0 {
+                s.lift = std.f32.min(s.lift + grown, 240.0)
+                s.place(mut cmds)
+                s.animate(mut cmds)
+            }
+            s.flow_w = w
+            s.flow_h = h
+        }
+        .Media(LESS_MOTION, less) => {
+            s.still = less
+            s.lift = 0.0
+            if less { s.ribbon.past = []; s.ribbon.level = 0.0; s.ribbon.goal = 0.0 }
+            s.place(mut cmds)
+            s.paint(mut cmds)
+        }
+        .Storage(SAVED_THEME, name) => {
+            s.day = name == "light"
+            s.paint(mut cmds)
+            return true
+        }
+        .Storage(SAVED_LANGUAGE, name) => {
+            s.dutch = name == "nl"
+            return true
+        }
+        .Storage(SAVED_NAMES, names) => {
+            s.names = names.clone()
+            return true
+        }
+        _ => {}
+    }
+    false
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.main_el { v =>
+        v.class("page")
+        v.attr("lang", say(s, "en", "nl"))
+        v.h1 { v => v.class("unseen"); v.text(say(s, "Live captions", "Live ondertiteling")) }
+        v.div { v =>
+            v.class("stage")
+            v.role("region")
+            v.aria_label(say(s, "Captions", "Ondertiteling"))
+            v.tabindex("0")
+            v.style_attr("--size:${70 + 10 * s.size}")
+            v.on_scroll(.Scroll)
+            v.div { v =>
+                v.id("flow")
+                draw_words(s, mut v)
+                v.div { v => v.key("now"); v.id("now") }
+            }
+        }
+        v.p { v => v.class("unseen"); v.aria("live", "polite"); v.text(s.heard.last_turn()) }
+        v.p { v =>
+            v.class(if s.trouble.is_some() { "note trouble" } else { "note" })
+            v.role("status")
+            v.text(note(s))
+        }
+        draw_voice(s, mut v)
+        draw_dock(s, mut v)
+        v.div { v => v.id("ear"); v.hidden(true); v.hook_src("ear", s.files.ear) }
+    }
+}
+
+fn note(s: State) -> str {
+    if s.trouble is .Some(t) {
+        return match t {
+            .Denied => say(s, "The microphone is blocked. Allow it for this page in your browser, then start again.",
+                "De microfoon is geblokkeerd. Sta hem voor deze pagina toe in je browser en start opnieuw.")
+            .Microphone => say(s, "No microphone found. Connect one, then start again.",
+                "Geen microfoon gevonden. Sluit er een aan en start opnieuw.")
+            .Lost => say(s, "The microphone was disconnected. Connect it, then start again.",
+                "De microfoon is losgeraakt. Sluit hem aan en start opnieuw.")
+            .Browser => say(s, "This browser can't record here. Open the page over https in a recent browser.",
+                "Deze browser kan hier niet opnemen. Open de pagina via https in een recente browser.")
+            .Download => say(s, "The download didn't finish. Check your connection, then start again.",
+                "Het downloaden is niet gelukt. Controleer je verbinding en start opnieuw.")
+            .Engine => say(s, "Speech recognition couldn't start. Close other tabs or reload the page, then start again.",
+                "Spraakherkenning kon niet starten. Sluit andere tabbladen of herlaad de pagina en start opnieuw.")
+        }
+    }
+    let megabytes = model_for(s.dutch).bytes / 1000000
+    let saved = if s.dutch { s.saved_dutch } else { s.saved_english }
+    match s.mode {
+        .Fetching(got) => {
+            let done = got / 1000000
+            say(s, "Downloading English, $done of $megabytes MB. You only wait for this once.",
+                "Nederlands downloaden, $done van $megabytes MB. Dit hoeft maar één keer.")
+        }
+        .Opening => say(s, "Getting ready", "Even klaarzetten")
+        .Idle => {
+            if s.heard.len() > 0 { return "" }
+            if saved && s.offline { say(s, "Your voice stays on this device. English also works without internet.",
+                "Je stem blijft op dit apparaat. Nederlands werkt ook zonder internet.") }
+            else if saved { say(s, "Your voice stays on this device.", "Je stem blijft op dit apparaat.") }
+            else { say(s, "Your voice stays on this device. The first start downloads $megabytes MB.",
+                "Je stem blijft op dit apparaat. De eerste keer wordt $megabytes MB gedownload.") }
+        }
+        .Listening => if s.behind { say(s, "This device can't keep up, so some words are missing. Closing other apps can help.",
+            "Dit apparaat kan het niet bijhouden, dus er ontbreken woorden. Andere apps sluiten kan helpen.") } else { "" }
+        .Demo => ""
+    }
+}
+
+fn draw_words(s: State, mut v: web.View<Msg>) {
+    let count = s.heard.len()
+    if count == 0 {
+        v.p { v =>
+            v.key("intro")
+            v.class("intro")
+            if s.mode == Mode.Listening {
+                v.span { v => v.class("open"); v.text(say(s, "Listening. Say something.", "Ik luister. Zeg maar iets.")) }
+                return
+            }
+            // The empty screen shows how to read the captions.
+            v.span { v =>
+                v.class("open")
+                v.text(say(s, "New words look light while they can still change. ", "Nieuwe woorden zijn licht zolang ze nog kunnen veranderen. "))
+            }
+            v.span { v => v.text(say(s, "Final words turn bold.", "Definitieve woorden worden vet.")) }
+        }
+        return
+    }
+    let starts = s.heard.starts()
+    let done = s.heard.done.len()
+    for p in 0..starts.len() {
+        let end = if p + 1 < starts.len() { starts[p + 1] } else { count }
+        v.p { v =>
+            v.key("p$p")
+            if p + 2 < starts.len() {
+                // Nothing moves here any more. One piece of text keeps hours of captions light.
+                let texts: Vec<str> = []
+                for i in starts[p]..end { texts.push(s.heard.done[i].text.clone()) }
+                v.span { v => v.key("all"); v.class("final"); v.text(std.text.join(texts, " ")) }
+                return
+            }
+            for i in starts[p]..end {
+                v.span { v =>
+                    v.key("w$i")
+                    let open = i >= done
+                    v.class(if open { "open" } else { "final" })
+                    let text = if open { s.heard.open[i - done].text } else { s.heard.done[i].text }
+                    v.text("$text ")
+                }
+            }
+        }
+    }
+}
+
+fn icon(mut v: web.View<Msg>, path: str) {
+    v.svg("0 0 24 24") { v =>
+        v.aria_hidden()
+        v.svg_path(path)
+    }
+}
+
+fn draw_voice(s: State, mut v: web.View<Msg>) {
+    let running = s.mode == Mode.Listening || s.mode == Mode.Demo
+    let label = if running { say(s, "Stop", "Stop") }
+        else if s.mode == Mode.Idle { say(s, "Start captions", "Start ondertiteling") }
+        else { say(s, "Cancel", "Annuleer") }
+    v.div { v =>
+        v.class("voice")
+        v.button { v =>
+            v.type_attr("button")
+            v.class(if running { "play running" } else { "play" })
+            v.aria_label(label)
+            v.on_click(.Main)
+            icon(mut v, if s.mode == Mode.Idle { "M12 2.5a3.5 3.5 0 0 0-3.5 3.5v5.5a3.5 3.5 0 0 0 7 0V6A3.5 3.5 0 0 0 12 2.5zM5 11h2a5 5 0 0 0 10 0h2a7 7 0 0 1-6 6.9V21h-2v-3.1A7 7 0 0 1 5 11z" }
+                else { "M6.5 6.5h11v11h-11z" })
+            v.span { v => v.class("label"); v.span { v => v.text(label) } }
+        }
+        v.canvas { v => v.id("ribbon"); v.aria_hidden() }
+        if !s.live {
+            aside(mut v, "live", say(s, "Back to live", "Terug naar live"), .Live)
+        } else if s.mode == Mode.Idle {
+            if s.heard.len() == 0 { aside(mut v, "demo", say(s, "Play a demo", "Speel een demo"), .Demo) }
+            else { aside(mut v, "clear", say(s, "Clear", "Wis tekst"), .Clear) }
+        }
+    }
+}
+
+/// The button at the end of the ribbon.
+fn aside(mut v: web.View<Msg>, key: str, label: str, move msg: Msg) {
+    v.button { v =>
+        v.key(key)
+        v.type_attr("button")
+        v.class("aside $key")
+        v.on_click(move msg)
+        v.text(label)
+    }
+}
+
+fn draw_dock(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("dock")
+        v.div { v =>
+            v.class(if s.dutch { "languages second" } else { "languages" })
+            v.role("group")
+            v.aria_label(say(s, "Language", "Taal"))
+            for dutch in [false, true] {
+                v.button { v =>
+                    v.type_attr("button")
+                    v.attr("lang", if dutch { "nl" } else { "en" })
+                    v.aria("pressed", if dutch == s.dutch { "true" } else { "false" })
+                    v.on_click(.Speak(dutch))
+                    v.text(if dutch { "Nederlands" } else { "English" })
+                }
+            }
+        }
+        v.button { v =>
+            v.type_attr("button")
+            v.class("names")
+            v.popover_target("names")
+            v.text(say(s, "Names", "Namen"))
+        }
+        v.div { v =>
+            v.id("names")
+            v.class("panel")
+            v.popover()
+            v.label { v =>
+                v.attr("for", "names-text")
+                v.text(say(s, "Names and unusual words", "Namen en bijzondere woorden"))
+            }
+            v.textarea { v =>
+                v.id("names-text")
+                v.attr("rows", "4")
+                v.attr("spellcheck", "false")
+                v.bool_attr("autofocus", true)
+                v.placeholder(say(s, "Birket Foster, Ithaca", "Oliver Sacks, Falklandeilanden"))
+                v.value_prop(s.names)
+                v.on_input(.Names)
+            }
+            v.p { v => v.text(say(s, "Write them as they should appear. This makes them more likely, not certain.",
+                "Schrijf ze zoals ze moeten verschijnen. Dat maakt ze waarschijnlijker, niet zeker.")) }
+        }
+        v.label { v =>
+            v.class("size")
+            v.span { v => v.class("small"); v.aria_hidden(); v.text("A") }
+            v.input { v =>
+                v.type_attr("range")
+                v.attr("min", "0")
+                v.attr("max", "$SIZES")
+                v.aria_label(say(s, "Caption size", "Tekstgrootte"))
+                v.value_prop("${s.size}")
+                v.style_attr("--at:${s.size * 100 / SIZES}%")
+                v.on_input(.Size)
+            }
+            v.span { v => v.class("large"); v.aria_hidden(); v.text("A") }
+        }
+        v.button { v =>
+            v.type_attr("button")
+            v.class("theme")
+            let name = if s.day { say(s, "Dark colours", "Donkere kleuren") } else { say(s, "Light colours", "Lichte kleuren") }
+            v.aria_label(name)
+            v.title_attr(name)
+            v.on_click(.Theme)
+            icon(mut v, if s.day { "M20 14.6A8.5 8.5 0 0 1 9.4 4 8.5 8.5 0 1 0 20 14.6z" }
+                else { "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM11 1.5h2v3h-2zM11 19.5h2v3h-2zM1.5 11h3v2h-3zM19.5 11h3v2h-3zM4 5.4 5.4 4l2.1 2.1-1.4 1.4zM16.5 17.9l1.4-1.4L20 18.6 18.6 20zM4 18.6l2.1-2.1 1.4 1.4L5.4 20zM16.5 6.1 18.6 4 20 5.4l-2.1 2.1z" })
+        }
+    }
+}

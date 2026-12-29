@@ -1,0 +1,124 @@
+@font-face { font-family: "Captions"; src: url(/fonts/roboto-flex-captions-latin.woff2) format("woff2"); font-display: block }
+@font-face { font-family: "Captions"; src: url(/fonts/roboto-flex-captions-latin-ext.woff2) format("woff2"); font-display: block; unicode-range: U+0100-017F }
+@font-face { font-family: "Controls"; src: url(/fonts/roboto-flex-ui-latin.woff2) format("woff2"); font-display: swap }
+@font-face { font-family: "Controls"; src: url(/fonts/roboto-flex-ui-latin-ext.woff2) format("woff2"); font-display: swap; unicode-range: U+0100-017F }
+
+:root {
+  --ground: #4a0618;
+  --raised: #63122a;
+  --ink: #ffece6;
+  --earlier: #d3a3a6;
+  --open: #df9aa0;
+  --quiet: #e3b8b9;
+  --voice: #ff7a70;
+  --on-voice: #3a0412;
+  --edge: clamp(1.25rem, 6vw, 6.5rem);
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --ground: #f8dfe1;
+  --raised: #efc8cd;
+  --ink: #3f0514;
+  --earlier: #8a4a57;
+  --open: #a34a5c;
+  --quiet: #74303f;
+  --voice: #c41434;
+  --on-voice: #fff3f0;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box }
+html, body { height: 100%; margin: 0 }
+body { background: var(--ground); color: var(--ink); font: 1rem/1.3 "Controls", system-ui, sans-serif; transition: background-color .3s, color .3s }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer }
+[hidden] { display: none !important }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px }
+.unseen { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+
+.app { height: 100% }
+.page { height: 100vh; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto auto auto }
+.page > .unseen { grid-row: 1 }
+
+/* Reversed, so the browser itself keeps the newest line in view. */
+.stage {
+  display: flex; flex-direction: column-reverse; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none;
+  padding: 0 var(--edge);
+  font-family: "Captions", system-ui, sans-serif;
+  font-size: calc(clamp(2.1rem, 1.1rem + 4.1vw, 5.25rem) * var(--size) / 100);
+  line-height: 1.12; letter-spacing: -.022em;
+  -webkit-mask: linear-gradient(transparent, #000 min(30%, 14rem)); mask: linear-gradient(transparent, #000 min(30%, 14rem));
+}
+.stage::-webkit-scrollbar { display: none }
+.stage:focus-visible { outline-offset: -6px }
+#flow { max-width: 21em; padding: 3rem 0 .3em }
+.stage p { margin: .55em 0 0; overflow-wrap: break-word }
+.stage .intro { font-size: 1.32em; line-height: 1.06; max-width: 13em }
+
+/* The grade axis changes a letter's weight but not its width, so a word can turn final without moving the next one. */
+.stage span { color: var(--earlier); font-variation-settings: "GRAD" 150; transition: font-variation-settings .5s cubic-bezier(.2, .7, .2, 1), color .5s }
+.stage p:nth-last-of-type(1) span { color: var(--ink) }
+.stage p span.open, .stage p:nth-last-of-type(1) span.open { color: var(--open); font-variation-settings: "GRAD" -200 }
+@starting-style { .stage p:nth-last-of-type(1) span.open { color: transparent } }
+
+.note { margin: 0; padding: .5rem var(--edge) 0; min-height: 1.8rem; color: var(--quiet) }
+.trouble { color: var(--ink); font-size: 1.125rem }
+
+.voice { position: relative; display: flex; align-items: center; height: clamp(5.5rem, 15vh, 8.5rem); padding-left: var(--edge) }
+.play {
+  flex: none; display: flex; align-items: center; height: 4rem; padding: 0 1.15rem; border-radius: 2rem;
+  background: var(--voice); color: var(--on-voice); font-size: 1.125rem; transition: background-color .3s, transform .15s;
+}
+.play:active { transform: scale(.96) }
+.play svg { width: 1.7rem; height: 1.7rem; fill: currentColor }
+.play .label { display: grid; grid-template-columns: 1fr; transition: grid-template-columns .35s cubic-bezier(.3, .8, .3, 1), opacity .2s; white-space: nowrap }
+.play .label > span { overflow: hidden; min-width: 0; padding: .2em .35rem .2em .5rem }
+.play.running .label { grid-template-columns: 0fr; opacity: 0 }
+.play.running .label > span { padding-inline: 0 }
+#ribbon { flex: 1; min-width: 0; width: 0; height: 100%; -webkit-mask: linear-gradient(90deg, #000 45%, transparent); mask: linear-gradient(90deg, #000 45%, transparent) }
+.aside { position: absolute; right: var(--edge); height: 3rem; padding: 0 1.25rem; border-radius: 1.5rem; background: var(--raised); box-shadow: 0 0 0 .75rem var(--ground); transition: background-color .3s }
+.live { background: var(--ink); color: var(--ground) }
+
+.dock { display: flex; align-items: center; gap: 1rem 2.5rem; padding: .25rem var(--edge) max(1.75rem, env(safe-area-inset-bottom)); color: var(--quiet) }
+.languages { position: relative; display: grid; grid-template-columns: 1fr 1fr; border-radius: 1.5rem; background: var(--raised) }
+.languages::before { content: ""; position: absolute; inset: .25rem 50% .25rem .25rem; border-radius: 1.25rem; background: var(--ink); transition: translate .3s cubic-bezier(.3, .8, .3, 1) }
+.languages.second::before { translate: 100% }
+.languages button { position: relative; height: 3rem; padding: 0 1.25rem; border-radius: 1.5rem; transition: color .3s }
+.languages [aria-pressed="true"] { color: var(--ground) }
+.names { height: 3rem; padding: 0 1.25rem; border-radius: 1.5rem; background: var(--raised) }
+.panel {
+  position: fixed; inset: auto auto 6.5rem var(--edge); width: min(26rem, 100vw - 2 * var(--edge)); margin: 0; padding: 1.5rem;
+  border: 0; border-radius: 1.5rem; background: var(--ink); color: var(--ground);
+}
+.panel label { display: block; font-size: 1.125rem }
+.panel textarea { display: block; width: 100%; margin: .75rem 0; padding: .75rem .875rem; border: 0; border-radius: .75rem; background: var(--ground); color: var(--ink); font: 1.125rem/1.4 "Controls", system-ui, sans-serif; resize: vertical }
+.panel textarea:focus-visible { outline-color: var(--voice); outline-offset: 0 }
+.panel ::placeholder { color: var(--quiet); opacity: .8 }
+.panel p { margin: 0 }
+.size { display: flex; align-items: center; gap: .75rem; font-family: "Captions", sans-serif }
+.size .small { font-size: 1rem }
+.size .large { font-size: 1.75rem; line-height: 1 }
+.size input { appearance: none; -webkit-appearance: none; width: 11rem; height: 3rem; margin: 0; background: none; cursor: pointer; --rail: linear-gradient(90deg, var(--quiet) var(--at), var(--raised) 0) }
+.size input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--rail) }
+.size input::-moz-range-track { height: 4px; border-radius: 2px; background: var(--rail) }
+.size input::-webkit-slider-thumb { -webkit-appearance: none; width: 1.375rem; height: 1.375rem; margin-top: calc(2px - .6875rem); border-radius: 50%; background: var(--ink) }
+.size input::-moz-range-thumb { width: 1.375rem; height: 1.375rem; border: 0; border-radius: 50%; background: var(--ink) }
+.theme { display: grid; place-items: center; width: 3rem; height: 3rem; margin-left: auto; margin-right: -.75rem; border-radius: 50% }
+.theme svg { width: 1.5rem; height: 1.5rem; fill: currentColor }
+@media (hover: hover) {
+  .theme:hover, .names:hover, .languages button[aria-pressed="false"]:hover { color: var(--ink) }
+}
+
+@media (max-width: 54rem) {
+  .dock { flex-wrap: wrap; gap: .5rem 1rem }
+  .size { order: 1; flex: 1 0 10rem }
+  .size input { flex: 1; min-width: 0; width: 0 }
+  .names { order: 2 }
+  .panel { bottom: 10rem }
+}
+@media (max-height: 30rem) {
+  .voice { height: 4.75rem }
+  .dock { padding-bottom: .75rem }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before { transition: none !important }
+}

@@ -1,0 +1,92 @@
+/// Serves the finished site. All of it is read into memory at the start, so a request can only ever reach those files.
+namespace captions_server
+
+const PORT: u16 = 8080
+
+struct File {
+    kind: str
+    cache: str
+    bytes: Vec<u8>
+}
+
+fn kind_of(path: str) -> str {
+    let parts = path.split(".")
+    match parts[parts.len() - 1] {
+        "html" => "text/html; charset=utf-8"
+        "css" => "text/css; charset=utf-8"
+        "js" => "text/javascript; charset=utf-8"
+        "webmanifest" => "application/manifest+json"
+        "wasm" => "application/wasm"
+        "svg" => "image/svg+xml"
+        "png" => "image/png"
+        "woff2" => "font/woff2"
+        _ => "text/plain; charset=utf-8"
+    }
+}
+
+/// Names in /assets/ contain a fingerprint of the file, so those never change. The page and sw.js decide which of them are
+/// used, so browsers always ask for those two again.
+fn cache_of(path: str) -> str {
+    if path.starts_with("/assets/") { "public, max-age=31536000, immutable" }
+    else if path == "/" || path == "/sw.js" { "no-cache" }
+    else { "public, max-age=86400" }
+}
+
+fn load(dir: str) -> Map<str, File> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Map<str, File> = Map.new()
+    for entry in std.fs_ops.walk_dir(dir)? {
+        if entry.is_dir { continue }
+        let name = entry.path[dir.len()..entry.path.len()].clone()
+        let path = if name == "/index.html" { "/" } else { name.clone() }
+        let bytes = std.sys.Fs.read(entry.path)?
+        let cache = cache_of(path)
+        files.insert(path, File { kind: kind_of(name), cache, bytes })
+    }
+    files
+}
+
+/// Without the two cross-origin headers a browser doesn't let tinyasr use more than one processor core.
+fn guarded(move r: http.Response) -> http.Response {
+    r.with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        .with_header("Cross-Origin-Opener-Policy", "same-origin")
+        .with_header("Cross-Origin-Embedder-Policy", "require-corp")
+}
+
+fn answer(files: Map<str, File>, method: http.Method, path: str) -> http.Response {
+    if method != http.Method.Get && method != http.Method.Head { return http.Response.wrong_method("GET, HEAD") }
+    if path == "/healthz" { return http.Response.ok("ok").with_header("Cache-Control", "no-store") }
+    let .Some(file) = files.get_view_str(path) else { return http.Response.status(404) }
+    http.Response.bytes(200, file.bytes.clone()).with_content_type(file.kind).with_header("Cache-Control", file.cache)
+}
+
+layer Site(files: view Map<str, File>): http.App {
+    /// Every path is looked up in `files`, so there is nothing to register.
+    fn routes(mut _b: http.RouterBuilder) {}
+    fn handle(mut req: http.Request) -> http.Response {
+        guarded(answer(files, req.method(), std.text.from_utf8_lossy(req.path())))
+    }
+}
+
+fn serve(dir: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict } {
+    let files = load(dir)?
+    if !files.contains("/") { fail std.sys.io(.NotFound, "$dir/index.html") }
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move signals) ?? {} }
+    let listener = http.listen_on(http.ANY_ADDR, PORT)?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("Live captions: http://localhost:$PORT")
+    provide { Site(files) } {
+        http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { serve(std.sys.Env.arg(0) ?? "dist")?; 0u8 } catch {
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("Couldn't serve the site: $kind $path"); 1u8 }
+            _ => { std.sys.Stdio.eprintln("Couldn't serve the site: two addresses clash"); 1u8 }
+        }
+    }
+}

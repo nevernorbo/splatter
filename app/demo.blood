@@ -1,0 +1,109 @@
+/// A scripted conversation that behaves like a speech engine: words arrive one at a time, some are
+/// misheard at first, and they become final a few words later.
+namespace captions
+
+/// One line per turn. `|heard>said|` is first misheard, then corrected.
+const ENGLISH: str = """
+    Good evening everyone, and welcome to the |repaired>repair| café.
+    Tonight we have six volunteers, two sewing machines and |for two>far too| many toasters.
+    Take a number at the door, and someone will call you when it's your |tern.>turn.|
+    Please don't plug anything in yourself. |Wheel>We'll| test it together first.
+    My radio only |place>plays| one station, and it's always the |whether>weather| forecast.
+    That sounds like the tuning dial. Let's open it up and have a look |in side.>inside.|
+    Careful, there's a spring in there that likes to |escaped.>escape.|
+    There we go. Music! That took ten minutes and |won>one| drop of oil.
+    The coffee is free, the cake is not, and every repair goes up on the |bored.>board.|
+    """
+
+const DUTCH: str = """
+    Goedenavond allemaal, en welkom in het |repareer>repair| café.
+    Vanavond zijn er zes vrijwilligers, twee naaimachines en |veel de>veel te| veel broodroosters.
+    Neem een nummertje bij de deur, dan roepen we je als je aan de |buurt>beurt| bent.
+    Steek zelf nog niets in het |stop contact.>stopcontact.| We testen het eerst samen.
+    Mijn radio speelt maar één zender, en dat is altijd het |weer bericht.>weerbericht.|
+    Dat klinkt als de afstemknop. We maken hem open en kijken even.
+    Voorzichtig, er zit een veertje in dat graag |ontsnap.>ontsnapt.|
+    Kijk eens aan. Muziek! Tien minuten werk en |een>één| druppel olie.
+    De koffie is gratis, de taart niet, en elke reparatie komt op het |boord.>bord.|
+    """
+
+/// Beats that stay open behind the newest one, and how many of those are still misheard.
+const OPEN_BEATS: u64 = 5
+const MISHEARD_BEATS: u64 = 2
+const PAUSE_MS: i64 = 1100
+
+struct Beat {
+    heard: str
+    said: str
+}
+
+pub struct Demo {
+    dutch: bool = false
+    turn: u64 = 0
+    beats: Vec<Beat> = []
+    shown: u64 = 0
+    settled: u64 = 0
+    over: bool = false
+}
+
+fn beats_of(turn: str) -> Vec<Beat> {
+    let beats: Vec<Beat> = []
+    for part in turn.split("|") {
+        if part.contains(">") {
+            let sides = part.split(">")
+            beats.push(Beat { heard: sides[0].clone(), said: sides[1].clone() })
+        } else {
+            for w in words_of(part) { beats.push(Beat { heard: w.clone(), said: w.clone() }) }
+        }
+    }
+    beats
+}
+
+fn words_of(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for w in text.split(" ") {
+        if !w.is_empty() { words.push(w.clone()) }
+    }
+    words
+}
+
+/// Plays the next beat into `c`. Returns the milliseconds until the one after, or `.None` at the end.
+pub fn Demo.step(mut d: Demo, mut c: Captions) -> Option<i64> {
+    if d.beats.is_empty() {
+        let turns = (if d.dutch { DUTCH } else { ENGLISH }).lines()
+        if d.turn >= turns.len() {
+            d.over = true
+            return .None
+        }
+        d.beats = beats_of(turns[d.turn])
+        d.shown = 0
+        d.settled = 0
+    }
+    if d.shown == d.beats.len() {
+        d.settle(mut c, d.beats.len())
+        c.hear(Heard.Open([]))
+        c.hear(Heard.Turn)
+        d.beats = []
+        d.turn += 1
+        return .Some(PAUSE_MS)
+    }
+    d.shown += 1
+    if d.shown > OPEN_BEATS { d.settle(mut c, d.shown - OPEN_BEATS) }
+    let open: Vec<str> = []
+    for i in d.settled..d.shown {
+        let text = if d.shown - i <= MISHEARD_BEATS { d.beats[i].heard.clone() } else { d.beats[i].said.clone() }
+        for w in words_of(text) { open.push(w.clone()) }
+    }
+    c.hear(Heard.Open(move open))
+    let letters = d.beats[d.shown - 1].heard.len().to_i64()
+    .Some(120 + 36 * letters)
+}
+
+fn Demo.settle(mut d: Demo, mut c: Captions, end: u64) {
+    let final_words: Vec<str> = []
+    for i in d.settled..end {
+        for w in words_of(d.beats[i].said) { final_words.push(w.clone()) }
+    }
+    d.settled = end
+    c.hear(Heard.Commit(move final_words))
+}

@@ -1,0 +1,104 @@
+/// The voice ribbon: a line that starts at the play button, carries the voice to the right and lies flat in silence.
+namespace captions
+
+/// Loudness history, newest first. One sample per `SAMPLE_PX` of ribbon.
+const SAMPLES: u64 = 240
+const SAMPLE_PX: f32 = 12.0
+const SAMPLES_PER_SEC: f32 = 30.0
+const STEP_PX: f32 = 5.0
+
+pub struct Ribbon {
+    w: f32 = 0.0
+    h: f32 = 0.0
+    dpr: f32 = 1.0
+    past: Vec<f32> = []
+    level: f32 = 0.0
+    goal: f32 = 0.0
+    clock: f32 = 0.0
+    /// Age of the newest sample, as a part of one sample.
+    drift: f32 = 0.0
+    /// Draws the ribbon as a progress bar while a model downloads.
+    progress: Option<f32> = .None
+}
+
+/// Hears a sound between 0 and 1.
+pub fn Ribbon.hear(mut r: Ribbon, loudness: f32) { r.goal = loudness }
+
+pub fn Ribbon.is_flat(r: Ribbon) -> bool {
+    if r.level > 0.004 || r.goal > 0.004 { return false }
+    for p in r.past {
+        if p > 0.004 { return false }
+    }
+    true
+}
+
+pub fn Ribbon.advance(mut r: Ribbon, secs: f32) {
+    r.clock += secs
+    r.level += (r.goal - r.level) * (1.0 - std.f32.exp(-secs * 6.5))
+    r.goal *= std.f32.exp(-secs * 2.6)
+    r.drift += secs * SAMPLES_PER_SEC
+    while r.drift >= 1.0 {
+        r.drift -= 1.0
+        let next: Vec<f32> = [r.level]
+        for p in r.past {
+            if next.len() < SAMPLES { next.push(p) }
+        }
+        r.past = move next
+    }
+}
+
+fn Ribbon.loudness_at(r: Ribbon, x: f32) -> f32 {
+    let at: f32 = x / SAMPLE_PX - r.drift
+    if at < 0.0 { return r.level }
+    let i: u64 = at.to_u64()
+    if i + 1 >= r.past.len() { return 0.0 }
+    let part: f32 = at - i.to_f32()
+    r.past[i] * (1.0 - part) + r.past[i + 1] * part
+}
+
+/// Middle and half thickness of one strand at `x`.
+fn Ribbon.strand(r: Ribbon, x: f32, phase: f32) -> (f32, f32) {
+    let loud: f32 = r.loudness_at(x) * std.f32.min(1.0, x / 70.0)
+    let wave: f32 = 0.62 * std.f32.sin(x * 0.021 - r.clock * 5.2 + phase) + 0.38 * std.f32.sin(x * 0.047 - r.clock * 7.9 + phase * 2.0)
+    let swell: f32 = 0.5 + 0.5 * std.f32.sin(x * 0.013 - r.clock * 2.1 + phase)
+    (r.h / 2.0 + wave * loud * r.h * 0.42, 1.0 + loud * swell * 5.5)
+}
+
+pub fn Ribbon.paint(r: Ribbon, day: bool) -> Vec<u8> {
+    let c = web.Canvas2d.new()
+    c.size(r.w, r.h, r.dpr)
+    c.clear_rect(0.0, 0.0, r.w, r.h)
+    if r.progress is .Some(part) {
+        for done in [false, true] {
+            let width: f32 = if done { r.w * part } else { r.w }
+            let height: f32 = if done { 6.0 } else { 2.0 }
+            let alpha: f32 = if done { 1.0 } else { 0.35 }
+            if day { c.fill_rgba(196u8, 20u8, 52u8, alpha) } else { c.fill_rgba(255u8, 122u8, 112u8, alpha) }
+            c.fill_rect(0.0, (r.h - height) / 2.0, width, height)
+        }
+        return c.to_vec()
+    }
+    let flat = r.is_flat()
+    for k in 0..2 {
+        // Two flat strands would lie on top of each other.
+        if k == 0 && flat { continue }
+        let phase: f32 = if k == 0 { 2.4 } else { 0.0 }
+        let alpha: f32 = if k == 0 { 0.4 } else { 1.0 }
+        if day { c.fill_rgba(196u8, 20u8, 52u8, alpha) } else { c.fill_rgba(255u8, 122u8, 112u8, alpha) }
+        let count: u64 = (r.w / STEP_PX).to_u64() + 2
+        c.begin_path()
+        for i in 0..count {
+            let x: f32 = i.to_f32() * STEP_PX
+            let (y, half) = r.strand(x, phase)
+            if i == 0 { c.move_to(x, y - half) } else { c.line_to(x, y - half) }
+        }
+        for i in 0..count {
+            let x: f32 = (count - 1 - i).to_f32() * STEP_PX
+            let (y, half) = r.strand(x, phase)
+            c.line_to(x, y + half)
+        }
+        c.close_path()
+        c.fill()
+    }
+    c.to_vec()
+}

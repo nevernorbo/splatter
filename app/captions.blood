@@ -1,0 +1,77 @@
+/// The caption text: final words, which never change again, and open words, which still can.
+namespace captions
+
+pub struct Word {
+    text: str
+    /// Starts a new paragraph.
+    para: bool
+}
+
+/// What a speech engine reports. The shapes follow tinyasr's commit, partial and end-of-turn events.
+pub enum Heard {
+    /// These words are final. They take the place of the first open words.
+    Commit(Vec<str>)
+    /// The words that can still change, replacing the earlier ones.
+    Open(Vec<str>)
+    /// The speaker finished: the next word starts a paragraph.
+    Turn
+}
+
+pub struct Captions {
+    done: Vec<Word> = []
+    open: Vec<Word> = []
+    fresh: bool = true
+}
+
+pub fn Captions.hear(mut c: Captions, heard: Heard) {
+    match heard {
+        .Commit(words) => {
+            for text in words {
+                c.done.push(Word { text: text.clone(), para: c.fresh })
+                c.fresh = false
+            }
+            let rest: Vec<Word> = []
+            for i in words.len()..c.open.len() {
+                rest.push(Word { text: c.open[i].text.clone(), para: false })
+            }
+            c.open = move rest
+        }
+        .Open(words) => {
+            let next: Vec<Word> = []
+            for text in words {
+                next.push(Word { text: text.clone(), para: c.fresh && next.is_empty() })
+            }
+            c.open = move next
+        }
+        .Turn => c.fresh = true
+    }
+}
+
+pub fn Captions.len(c: Captions) -> u64 { c.done.len() + c.open.len() }
+
+/// Where each paragraph starts, counting final and open words together.
+pub fn Captions.starts(c: Captions) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    for i in 0..c.done.len() {
+        if c.done[i].para { starts.push(i) }
+    }
+    for i in 0..c.open.len() {
+        if c.open[i].para { starts.push(c.done.len() + i) }
+    }
+    starts
+}
+
+/// The last turn that is completely final, for screen readers: open words would be read out over and over.
+pub fn Captions.last_turn(c: Captions) -> str {
+    let end = c.done.len()
+    if !c.fresh {
+        while end > 0 && !c.done[end - 1].para { end -= 1 }
+        if end > 0 { end -= 1 }
+    }
+    let first = end
+    while first > 0 && !c.done[first - 1].para { first -= 1 }
+    if first > 0 { first -= 1 }
+    let texts: Vec<str> = []
+    for i in first..end { texts.push(c.done[i].text.clone()) }
+    std.text.join(texts, " ")
+}

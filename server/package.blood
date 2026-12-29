@@ -1,0 +1,10 @@
+/// Serves the finished site from memory.
+Package {
+    name: "captions_server"
+    src: "."
+    entry: "captions_server.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

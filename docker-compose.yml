@@ -1,0 +1,23 @@
+services:
+  captions:
+    container_name: captions
+    image: captions:latest
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # It only reads its own files and keeps nothing.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # No published ports; the Cloudflare tunnel reaches the container directly via cloudflare-network
+    networks:
+      - cloudflare-network
+
+networks:
+  cloudflare-network:
+    name: ${CLOUDFLARE_NETWORK:-cloudflare-network}
+    external: true

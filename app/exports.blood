@@ -1,0 +1,61 @@
+/// The functions blood-web's runtime calls.
+namespace captions
+
+/// `init` names the site's files: ear.js and the engines, separated by spaces.
+pub fn first_state(init: str) -> State {
+    let names = init.split(" ")
+    if names.len() < 2 { return State {} }
+    let engines: Vec<str> = []
+    for i in 1..names.len() { engines.push(names[i].clone()) }
+    State { files: Files { ear: names[0].clone(), engines: std.text.join(engines, " ") } }
+}
+
+@export("bw_open")
+pub fn bw_open(init: [u8]) -> u64 {
+    std.hot.box_new(web.IslandHost.new<State, Msg>(first_state(std.text.from_utf8_lossy(init))))
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 { if std.hot.try_box_drop<web.IslandHost<State, Msg>>(handle) { 1 } else { 0 } }
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0 }
+    let n = h.mount_with(start, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0 }
+    let n = h.resume_with(start, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0 }
+    let n = h.dispatch(slot, std.text.from_utf8_lossy(payload), on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_notify")
+pub fn bw_notify(handle: u64, kind: u32, req_id: u32, payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0 }
+    h.cmds.clear()
+    let changed = notice(mut h.state, web.HostEvent.decode(kind, req_id, std.text.from_utf8_lossy(payload)), mut h.cmds)
+    let n = h.settle(changed, on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0 }
+    let n = h.flush(mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}

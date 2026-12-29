@@ -1,0 +1,9 @@
+/// The captions screen: state, script and view. Runs in the browser and renders the first page at build time.
+Package {
+    name: "captions"
+    src: "."
+    deps: [
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "a4a9eb872e4b842726d8ab719e25eebf0371fb5f", path: "pkg/web" } },
+    ]
+    ffi: Ffi { symbols: ["bw_*"] }
+}

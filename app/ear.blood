@@ -1,0 +1,97 @@
+/// Everything about hearing: which model to use, what to ask of site/ear.js and what its answers mean.
+namespace captions
+
+const MODELS_AT: str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/"
+/// Finds the pauses in speech, in any language.
+const PAUSES: str = "silero_vad.onnx.gz"
+const PAUSES_SHA: str = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
+
+/// The first guess at a sentence, from a fraction of a second of sound, can be any word at all, rude ones included.
+/// So nothing is shown until the guess covers this many seconds.
+const FIRST_GUESS_SECS: f64 = 0.35
+
+const ECHO_SECS: f64 = 0.12
+
+pub struct Model {
+    lang: str
+    url: str
+    sha: str
+    bytes: i64
+}
+
+/// Where the site keeps the files that do the hearing.
+pub struct Files {
+    ear: str = ""
+    /// The builds of tinyasr, the fastest first. Not every browser can run each of them.
+    engines: str = ""
+}
+
+pub fn model_for(dutch: bool) -> Model {
+    if dutch {
+        Model { lang: "nl", url: "${MODELS_AT}nl-sv-no-da-is-af.tzf.gz", sha: "f3953e13b986071c11fc333ae6d9ca973fc0a67e9364fb5203e4ac7082e8d234", bytes: 38278216 }
+    } else {
+        Model { lang: "en", url: "${MODELS_AT}en-ru-uk.tzf.gz", sha: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", bytes: 33400935 }
+    }
+}
+
+pub fn one_line(names: str) -> str { names.replace("\r", "").replace("\n", ", ") }
+
+pub fn start_order(run: u32, dutch: bool, files: Files, names: str) -> str {
+    let m = model_for(dutch)
+    std.text.join(["start", "$run", m.lang, m.url, m.sha, "$MODELS_AT$PAUSES", PAUSES_SHA, files.engines.clone(), one_line(names)], "\n")
+}
+
+/// Microphone volume as people hear it: 0 is a quiet room, 1 is loud speech.
+pub fn loudness(volume: f32) -> f32 {
+    if volume < 0.00001 { return 0.0 }
+    let decibels: f32 = 8.686 * std.f32.ln(volume)
+    std.f32.clamp((decibels + 50.0) / 34.0, 0.0, 1.0)
+}
+
+struct Guess {
+    words: Vec<str> = []
+    from: f64 = 0.0
+    to: f64 = 0.0
+    last_from: f64 = 0.0
+}
+
+fn bare(word: str) -> str { word.lower().trim_matches(".,!?…\"'") }
+
+/// tinyasr sometimes returns one spoken word twice: a copy too short to say, then the whole word right after it.
+fn Guess.is_echo(g: Guess, text: str, from: f64) -> bool {
+    let last = g.words[g.words.len() - 1]
+    from - g.to < 0.02 && g.to - g.last_from < ECHO_SECS && bare(last) == bare(text)
+}
+
+fn Guess.add(mut g: Guess, event: std.json.Cursor, key: str) fails { std.json.Bad } {
+    let .Some(list) = event.opt_field(key)? else { return }
+    while list.next_elem()? is .Some(w) {
+        let text = w.field("text")?.as_str()?
+        let from = w.field("start")?.as_f64()?
+        if g.words.is_empty() { g.from = from } else if g.is_echo(text, from) { let _ = g.words.pop() ?? "" }
+        g.last_from = from
+        g.to = w.field("end")?.as_f64()?
+        g.words.push(move text)
+    }
+}
+
+/// Takes in tinyasr's events. A `commit` can be part of a sentence; the speaker has finished when nothing is left open.
+pub fn Captions.hear_engine(mut c: Captions, json: str) fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    let events = std.json.Cursor.new(bytes.view_of())
+    while events.next_elem()? is .Some(event) {
+        let kind = event.field("type")?.as_str()?
+        let g = Guess {}
+        if kind == "commit" {
+            g.add(event, "words")?
+            c.hear(Heard.Commit(move g.words))
+        } else if kind == "partial" {
+            g.add(event, "open")?
+            g.add(event, "tail")?
+            let silent = g.words.is_empty()
+            if c.fresh && g.to - g.from < FIRST_GUESS_SECS { g.words = [] }
+            c.hear(Heard.Open(move g.words))
+            if silent { c.hear(Heard.Turn) }
+        }
+    }
+}

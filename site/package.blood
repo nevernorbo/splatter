@@ -1,0 +1,12 @@
+/// Writes the finished site to dist/.
+Package {
+    name: "captions_site"
+    src: "."
+    entry: "captions_site.main"
+    deps: [
+        Dep { name: "captions" },
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "a4a9eb872e4b842726d8ab719e25eebf0371fb5f", path: "pkg/web" } },
+        Dep { name: "web_build", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "a4a9eb872e4b842726d8ab719e25eebf0371fb5f", path: "pkg/web_build" }, caps: [.Fs, .Stdio] },
+    ]
+    caps: [.Fs, .Stdio]
+}

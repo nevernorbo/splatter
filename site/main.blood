@@ -1,0 +1,77 @@
+/// Writes the finished site to dist/: the page with its first screen already drawn, the wasm, styles, fonts and sw.js.
+namespace captions_site
+
+struct Assets {
+    css: str
+    wasm: str
+    canvas: str
+    ear: str
+    /// The builds of tinyasr, the fastest first. The first two (`-mt`) use several processor cores.
+    engines: str
+}
+
+fn page(a: Assets) -> web.Document {
+    let head = web.Head.new("Live captions")
+    head.description = "Large live captions in English and Dutch, right in your browser."
+    head.color_scheme = "dark light"
+    head.theme_color = "#4a0618"
+    head.theme_init = true
+    head.favicon_svg("/favicon.svg")
+    head.apple_touch_icon("/icons/apple.png")
+    head.manifest("/app.webmanifest")
+    head.preload_font("/fonts/roboto-flex-captions-latin.woff2")
+    head.preload_font("/fonts/roboto-flex-ui-latin.woff2")
+    head.stylesheet(a.css)
+    // The framework's own canvas player, for the voice ribbon.
+    head.module_script(a.canvas)
+    let v = web.View.new<web.NoMsg>()
+    let spec = web.IslandSpec { name: "captions", src: a.wasm.clone(), trigger: .Load, class_name: "app", state: "${a.ear} ${a.engines}" }
+    v.island_of<web.NoMsg, captions.State, captions.Msg>(spec, captions.first_state, captions.draw)
+    web.Document.from_view(move head, v)
+}
+
+/// The list of files sw.js keeps for use without internet: all of them. Its version changes when any of them does.
+fn write_offline(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let paths: Vec<str> = []
+    let all = std.crypto.Sha256.new()
+    for entry in std.fs_ops.walk_dir(dir)? {
+        if entry.is_dir { continue }
+        let name = entry.path[dir.len()..entry.path.len()].clone()
+        all.update(std.bytes.of_str(name).view_of())
+        all.update(std.sys.Fs.read(entry.path)?)
+        paths.push(if name == "/index.html" { "/" } else { move name })
+    }
+    let version = std.enc.hex_32(all.finish())
+    let worker = std.text.from_utf8_lossy(std.sys.Fs.read("site/sw.js")?).replace("'FILES'", "'${std.text.join(paths, " ")}'").replace("VERSION", version[0..12])
+    std.sys.Fs.write_atomic("$dir/sw.js", std.bytes.of_str(worker).view_of())?
+}
+
+fn build() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let site = web_build.Site.new("dist")
+    site.runtime_file = ".blood-web/blood-dom.min.js"
+    site.public_dir = "site/public"
+    site.emit_sitemap = false
+    site.emit_manifest = false
+    // Those are for Cloudflare Pages. Our own server sends the headers.
+    site.emit_cf_headers = false
+    let css = site.add_asset("styles.css", "site/styles.css")?
+    let canvas = site.add_asset("blood-canvas2d.js", ".blood-web/blood-canvas2d.min.js")?
+    let wasm = site.add_asset("captions.wasm", ".blood-web/captions.wasm")?
+    let ear = site.add_asset("ear.js", "site/ear.js")?
+    let engines: Vec<str> = []
+    for name in ["tinyasr-mt-relaxed.wasm", "tinyasr-mt.wasm", "tinyasr-relaxed.wasm", "tinyasr.wasm"] {
+        engines.push(site.add_asset(name, ".blood-web/$name")?)
+    }
+    site.add_page("/", page(Assets { css, wasm, canvas, ear, engines: std.text.join(engines, " ") }))
+    let report = site.build()?
+    write_offline("dist")?
+    std.sys.Stdio.write_out(report.format_table())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { build()?; 0u8 } catch {
+            e => { std.sys.Stdio.eprintln("Couldn't build the site: $e"); 1u8 }
+        }
+    }
+}

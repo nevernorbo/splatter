@@ -1,0 +1,50 @@
+namespace captions_server
+
+fn sample() -> Map<str, File> {
+    let files: Map<str, File> = Map.new()
+    for path in ["/", "/sw.js", "/assets/ear.1234.js", "/assets/engine.5678.wasm"] {
+        let name = if path == "/" { "/index.html" } else { path }
+        files.insert(path.clone(), File { kind: kind_of(name), cache: cache_of(path), bytes: [104u8, 105u8] })
+    }
+    files
+}
+
+fn header(r: http.Response, name: str) -> str { r.header(name) ?? "" }
+
+test "the page is never kept without asking, fingerprinted files always" {
+    let files = sample()
+    provide { Site(files) } {
+        let page = http.call(.Get, "/")
+        assert page.status == 200
+        assert page.content_type == "text/html; charset=utf-8"
+        assert header(page, "Cache-Control") == "no-cache"
+        assert header(http.call(.Get, "/sw.js"), "Cache-Control") == "no-cache"
+        let engine = http.call(.Get, "/assets/engine.5678.wasm")
+        assert engine.content_type == "application/wasm"
+        assert header(engine, "Cache-Control") == "public, max-age=31536000, immutable"
+    }
+}
+
+test "every answer lets the browser use more cores" {
+    let files = sample()
+    provide { Site(files) } {
+        for path in ["/", "/assets/ear.1234.js", "/missing", "/healthz"] {
+            let r = http.call(.Get, path)
+            assert header(r, "Cross-Origin-Opener-Policy") == "same-origin"
+            assert header(r, "Cross-Origin-Embedder-Policy") == "require-corp"
+        }
+    }
+}
+
+test "only known files and only reading" {
+    let files = sample()
+    provide { Site(files) } {
+        assert http.call(.Get, "/healthz").status == 200
+        assert http.call(.Get, "/?from=home").status == 200
+        assert http.call(.Head, "/").status == 200
+        assert http.call(.Post, "/").status == 405
+        for path in ["/index.htm", "/assets/", "/../etc/passwd", "/%2e%2e/etc/passwd", "//"] {
+            assert http.call(.Get, path).status != 200
+        }
+    }
+}

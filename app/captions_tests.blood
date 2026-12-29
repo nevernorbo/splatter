@@ -1,0 +1,228 @@
+namespace captions
+
+fn text_of(words: Vec<Word>) -> str {
+    let texts: Vec<str> = []
+    for w in words { texts.push(w.text.clone()) }
+    std.text.join(texts, " ")
+}
+
+test "final words replace the first open words" {
+    let c = Captions {}
+    c.hear(Heard.Open(["wreck", "a", "nice", "beach"]))
+    c.hear(Heard.Commit(["wreck", "a"]))
+    assert text_of(c.done) == "wreck a"
+    assert text_of(c.open) == "nice beach"
+    c.hear(Heard.Open(["calm"]))
+    assert text_of(c.open) == "calm"
+}
+
+test "a new turn starts a paragraph once" {
+    let c = Captions {}
+    c.hear(Heard.Commit(["One", "two."]))
+    c.hear(Heard.Turn)
+    c.hear(Heard.Open(["Three", "four."]))
+    assert c.open[0].para && !c.open[1].para
+    c.hear(Heard.Commit(["Three", "four."]))
+    assert c.done[2].para && !c.done[3].para
+    assert c.open.is_empty()
+}
+
+test "screen readers get whole final turns only" {
+    let c = Captions {}
+    assert c.last_turn() == ""
+    c.hear(Heard.Commit(["One", "two."]))
+    assert c.last_turn() == ""
+    c.hear(Heard.Turn)
+    assert c.last_turn() == "One two."
+    c.hear(Heard.Commit(["Three"]))
+    c.hear(Heard.Open(["four."]))
+    assert c.last_turn() == "One two."
+    assert c.starts() == [0, 2]
+    c.hear(Heard.Commit(["four."]))
+    c.hear(Heard.Turn)
+    assert c.last_turn() == "Three four."
+}
+
+fn play(dutch: bool) -> Captions {
+    let c = Captions {}
+    let d = Demo { dutch }
+    let steps: u64 = 0
+    while d.step(mut c).is_some() {
+        steps += 1
+        assert steps < 1000
+    }
+    c
+}
+
+test "the demo ends with every correction made and nothing open" {
+    let en = play(false)
+    assert en.open.is_empty()
+    let text = text_of(en.done)
+    assert text.starts_with("Good evening everyone, and welcome to the repair café. Tonight")
+    assert text.contains("far too many toasters.") && text.ends_with("on the board.")
+    assert !text.contains("|") && !text.contains(">")
+    let nl = text_of(play(true).done)
+    assert nl.contains("veel te veel broodroosters.") && nl.ends_with("op het bord.")
+}
+
+test "a misheard word shows before it is corrected" {
+    let c = Captions {}
+    let d = Demo {}
+    let misheard = false
+    let corrected = false
+    for _ in 0..12 {
+        let _ = d.step(mut c)
+        if text_of(c.open).contains("repaired") { misheard = true }
+        if misheard && text_of(c.done).contains("repair café.") { corrected = true }
+    }
+    assert misheard && corrected
+}
+
+fn html(s: State) -> str {
+    let v = web.View.new<Msg>()
+    draw(s, mut v)
+    v.render_html(.Static)
+}
+
+fn port(event: str, data: str) -> web.HostEvent {
+    web.HostEvent.Port(web.PortEvent { id: "ear", event: event.clone(), data: data.clone() })
+}
+
+test "a stopped demo stays stopped" {
+    let s = State {}
+    let cmds = web.Cmds.new<Msg>()
+    assert on(mut s, .Demo, web.Event.empty(), mut cmds)
+    let run = RUNS + s.run
+    assert notice(mut s, web.HostEvent.Timeout(run), mut cmds)
+    assert s.mode == Mode.Demo && s.heard.len() == 2
+    assert on(mut s, .Main, web.Event.empty(), mut cmds)
+    assert !notice(mut s, web.HostEvent.Timeout(run), mut cmds)
+    assert s.mode == Mode.Idle && s.heard.len() == 2 && s.heard.open.is_empty()
+}
+
+test "changing language translates the page" {
+    let s = State {}
+    let cmds = web.Cmds.new<Msg>()
+    assert html(s).contains("Start captions") && html(s).contains("33 MB")
+    assert on(mut s, .Speak(true), web.Event.empty(), mut cmds)
+    assert html(s).contains("Start ondertiteling") && html(s).contains("38 MB")
+    assert !on(mut s, .Speak(true), web.Event.empty(), mut cmds)
+}
+
+/// One event per line, as tinyasr really sent them for the first LibriSpeech sample.
+const EVENTS: str = """
+    [{"type":"partial","open":[],"tail":[]}]
+    [{"type":"partial","open":[{"text":"Mr.","start":0.5,"end":0.56},{"text":"Claus.","start":0.56,"end":0.7}],"tail":[]}]
+    [{"type":"partial","open":[{"text":"Mr.","start":0.5,"end":0.6},{"text":"Quilter","start":0.6,"end":1.1}],"tail":[{"text":"is","start":1.1,"end":1.2}]}]
+    [{"type":"commit","words":[{"text":"Mr.","start":0.5,"end":0.6}]},{"type":"partial","open":[{"text":"Quilter","start":0.6,"end":1.1},{"text":"is","start":1.1,"end":1.2}],"tail":[]}]
+    [{"type":"eou","at":5.76,"p":0.616}]
+    [{"type":"commit","words":[{"text":"Quilter","start":0.6,"end":1.1},{"text":"is…","start":1.1,"end":1.2}]},{"type":"partial","open":[],"tail":[]}]
+    [{"type":"commit","words":[{"text":"Yes.","start":8.0,"end":8.1}]}]
+    """
+
+test "engine events become captions" {
+    let c = Captions {}
+    let lines = EVENTS.lines()
+    c.hear_engine(lines[0])?
+    c.hear_engine(lines[1])?
+    // Too early to show: this turned out wrong.
+    assert c.len() == 0
+    c.hear_engine(lines[2])?
+    assert text_of(c.open) == "Mr. Quilter is"
+    c.hear_engine(lines[3])?
+    assert text_of(c.done) == "Mr." && text_of(c.open) == "Quilter is"
+    c.hear_engine(lines[4])?
+    c.hear_engine(lines[5])?
+    assert text_of(c.done) == "Mr. Quilter is…" && c.open.is_empty()
+    assert c.starts() == [0]
+    c.hear_engine(lines[6])?
+    assert c.starts() == [0, 3]
+}
+
+test "a word returned twice shows once, but a repeated word stays" {
+    let c = Captions {}
+    c.hear_engine("[{\"type\":\"commit\",\"words\":[{\"text\":\"his\",\"start\":29.0,\"end\":29.24},{\"text\":\"teeth.\",\"start\":29.24,\"end\":29.32},{\"text\":\"teeth.\",\"start\":29.32,\"end\":29.68}]}]")?
+    assert text_of(c.done) == "his teeth."
+    c.hear_engine("[{\"type\":\"commit\",\"words\":[{\"text\":\"very\",\"start\":30.0,\"end\":30.24},{\"text\":\"very\",\"start\":30.24,\"end\":30.5}]}]")?
+    assert text_of(c.done) == "his teeth. very very"
+}
+
+test "a recording goes from download to final words" {
+    let s = State {}
+    let cmds = web.Cmds.new<Msg>()
+    assert on(mut s, .Main, web.Event.empty(), mut cmds)
+    assert s.mode == Mode.Opening && html(s).contains("Cancel")
+    let run = s.run
+    assert notice(mut s, port("progress", "$run\n12000000"), mut cmds)
+    assert html(s).contains("12 of 33 MB")
+    assert notice(mut s, port("ready", "$run\n"), mut cmds)
+    assert s.mode == Mode.Listening
+    assert notice(mut s, port("words", "$run\n${EVENTS.lines()[2]}"), mut cmds)
+    // An answer to an earlier recording, or one that can't be read, changes nothing.
+    assert !notice(mut s, port("words", "0\n${EVENTS.lines()[5]}"), mut cmds)
+    let _ = notice(mut s, port("words", "$run\n[{"), mut cmds)
+    assert text_of(s.heard.open) == "Mr. Quilter is"
+    // The last words may arrive after stopping.
+    assert on(mut s, .Main, web.Event.empty(), mut cmds)
+    assert notice(mut s, port("words", "$run\n${EVENTS.lines()[3]}"), mut cmds)
+    assert notice(mut s, port("stopped", "$run\n"), mut cmds)
+    assert s.mode == Mode.Idle && text_of(s.heard.done) == "Mr. Quilter is"
+    // Listening again keeps what was said.
+    assert on(mut s, .Main, web.Event.empty(), mut cmds)
+    assert s.heard.len() == 3
+}
+
+test "the first screen says when a language works without internet" {
+    let s = State {}
+    let cmds = web.Cmds.new<Msg>()
+    assert notice(mut s, port("offline", "0\n"), mut cmds)
+    assert html(s).contains("downloads 33 MB")
+    assert notice(mut s, port("saved", "0\n${model_for(false).url}"), mut cmds)
+    assert html(s).contains("works without internet")
+    // Only English is saved.
+    s.dutch = true
+    assert html(s).contains("38 MB")
+}
+
+test "a device that can't keep up says so until the next recording" {
+    let s = State {}
+    let cmds = web.Cmds.new<Msg>()
+    assert on(mut s, .Main, web.Event.empty(), mut cmds)
+    assert notice(mut s, port("ready", "${s.run}\n"), mut cmds)
+    assert note(s) == ""
+    assert notice(mut s, port("behind", "${s.run}\n"), mut cmds)
+    assert note(s).contains("can't keep up")
+    assert on(mut s, .Main, web.Event.empty(), mut cmds)
+    assert on(mut s, .Main, web.Event.empty(), mut cmds)
+    assert notice(mut s, port("ready", "${s.run}\n"), mut cmds)
+    assert note(s) == ""
+}
+
+test "every problem says what to do, in both languages" {
+    for reason in ["denied", "microphone", "lost", "browser", "download", "engine"] {
+        let s = State {}
+        let cmds = web.Cmds.new<Msg>()
+        let _ = on(mut s, .Main, web.Event.empty(), mut cmds)
+        assert notice(mut s, port("failed", "${s.run}\n$reason"), mut cmds)
+        assert s.mode == Mode.Idle && html(s).contains("note trouble")
+        let english = note(s)
+        s.dutch = true
+        assert note(s) != english && note(s).len() > 20
+    }
+}
+
+test "loudness runs from a quiet room to loud speech" {
+    assert loudness(0.0) == 0.0 && loudness(0.001) == 0.0
+    assert loudness(0.03) > 0.4 && loudness(0.03) < 0.8
+    assert loudness(0.9) == 1.0
+}
+
+test "the ribbon goes flat after the last sound" {
+    let r = Ribbon { w: 1000.0, h: 90.0 }
+    assert r.is_flat()
+    r.hear(1.0)
+    for _ in 0..20 { r.advance(0.016) }
+    assert !r.is_flat() && r.level > 0.3
+    for _ in 0..1000 { r.advance(0.016) }
+    assert r.is_flat()
+}

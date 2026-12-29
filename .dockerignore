@@ -1,0 +1,7 @@
+dist
+.blood
+.blood-web
+.git
+.env
+.env.*
+*.log
